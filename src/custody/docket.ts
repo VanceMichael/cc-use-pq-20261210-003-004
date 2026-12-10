@@ -1,7 +1,7 @@
 import { identifier, integer, requireWire } from '../wire/bytes.js';
 import { MAX_MINUTE } from '../wire/event.js';
 import { assemble } from './intake.js';
-import { phase, replay, reportMatch, type CaseState, type Desk, type Policy } from './case.js';
+import { effectiveDestination, phase, replay, reportMatch, type CaseState, type Desk, type Policy } from './case.js';
 
 export const DEFAULT_POLICY: Readonly<Policy> = Object.freeze({
   minimumMarks: 2,
@@ -35,7 +35,19 @@ function describe(state: CaseState, minute: number) {
     family: state.found.family,
     color: state.found.color,
     collectionEvent: state.collected?.id ?? null,
-    receiving: state.transfer ? { counter: state.transfer.to, latestMinute: state.transfer.until } : null,
+    receiving: state.transfer
+      ? {
+          counter: effectiveDestination(state),
+          originalCounter: state.transfer.to,
+          latestMinute: state.transfer.until,
+          reroutes: state.reroutes.map(reroute => ({
+            id: reroute.id,
+            minute: reroute.minute,
+            to: reroute.to,
+            origin: state.evidence.find(entry => entry.event.id === reroute.id)?.origin ?? null,
+          })),
+        }
+      : null,
     lastCount: state.lastCount ? { minute: state.lastCount.minute, sight: state.lastCount.sight } : null,
     history: state.evidence.map(({ event, origin }) => ({ id: event.id, kind: event.kind, minute: event.minute, origin })),
   };

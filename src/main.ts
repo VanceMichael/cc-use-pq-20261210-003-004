@@ -2,8 +2,10 @@ import { pathToFileURL } from 'node:url';
 import { inspectDesk, matchAt, policyOf } from './custody/docket.js';
 import { MAX_INTAKE_BYTES, MAX_PACKETS } from './custody/intake.js';
 import { compareCounts, holdingReview } from './service/holds.js';
+import { reviewHandover } from './service/handover.js';
 import { compareDiscovery, movementLedger } from './service/ledger.js';
 import { boundedInput, jsonInput, writeOutput } from './storage/files.js';
+import { openSlip, sealSlip } from './storage/slip.js';
 import { openWitness, sealWitness } from './storage/witness.js';
 import { identifier, integer, requireWire, WireFault } from './wire/bytes.js';
 import { MAX_MINUTE } from './wire/event.js';
@@ -20,6 +22,8 @@ const usage = [
   'verify WITNESS',
   'movements FROM THROUGH POLICY COUNTER PACKET…',
   'discovery MINUTE POLICY ITEM PACKET…',
+  'handover MINUTE POLICY ITEM DISPATCH OUTPUT PACKET…',
+  'check SLIP',
 ];
 
 function parseMinute(raw: string | undefined, label = 'minute'): number {
@@ -64,7 +68,11 @@ export async function execute(command: string | undefined, args: string[]): Prom
     fields(args, 1, usage[7]!);
     return openWitness(await boundedInput(args[0]!, MAX_INTAKE_BYTES + 2200));
   }
-  requireWire(['desk', 'match', 'holding', 'counts', 'witness', 'movements', 'discovery'].includes(command), 'schema', 'unknown command');
+  if (command === 'check') {
+    fields(args, 1, usage[11]!);
+    return openSlip(await boundedInput(args[0]!, MAX_INTAKE_BYTES + 2200));
+  }
+  requireWire(['desk', 'match', 'holding', 'counts', 'witness', 'movements', 'discovery', 'handover'].includes(command), 'schema', 'unknown command');
   const minute = parseMinute(args[0]);
   const extra = command === 'counts' || command === 'movements' ? 1 : 0;
   const policyFile = args[1 + extra];
@@ -88,6 +96,17 @@ export async function execute(command: string | undefined, args: string[]): Prom
   }
   if (command === 'holding') {
     return holdingReview(await inputs(args.slice(3)), policy, minute, identifier(args[2], 'counter'));
+  }
+  if (command === 'handover') {
+    requireWire(args.length >= 5, 'schema', usage[10]!);
+    const item = identifier(args[2], 'item');
+    const dispatch = identifier(args[3], 'dispatch');
+    const output = args[4]!;
+    const packets = await inputs(args.slice(5));
+    const review = reviewHandover(packets, policy, minute, item, dispatch);
+    const slip = sealSlip(packets, { item, dispatch, minute, policy });
+    await writeOutput(output, slip);
+    return review;
   }
   const item = identifier(args[2], 'item');
   const output = args[3];

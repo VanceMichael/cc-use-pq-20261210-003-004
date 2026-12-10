@@ -28,6 +28,14 @@ export interface Dispatch extends Header {
   until: number;
 }
 
+export interface Reroute extends Header {
+  kind: 'reroute';
+  counter: string;
+  dispatch: string;
+  to: string;
+  seal: string;
+}
+
 export interface Receive extends Header {
   kind: 'receive';
   dispatch: string;
@@ -58,11 +66,11 @@ export interface Counted extends Header {
   sight: 'seen' | 'absent';
 }
 
-export type Event = Found | Sealed | Dispatch | Receive | RequestSlip | Collect | Counted;
+export type Event = Found | Sealed | Dispatch | Reroute | Receive | RequestSlip | Collect | Counted;
 export const MAX_EVENT_BYTES = 640;
 export const MAX_MINUTE = 2 ** 32 - 1;
 export const MAX_MARKS = 6;
-const tags = { found: 10, sealed: 11, dispatch: 20, receive: 21, request: 30, collect: 31, count: 40 } as const;
+const tags = { found: 10, sealed: 11, dispatch: 20, reroute: 22, receive: 21, request: 30, collect: 31, count: 40 } as const;
 
 function boundedObject(value: unknown): Record<string, unknown> {
   requireWire(value && typeof value === 'object' && !Array.isArray(value), 'schema', 'event must be an object');
@@ -120,6 +128,20 @@ export function parseEvent(value: unknown): Event {
         until: integer(raw.until, 'receiving deadline', head.minute + 1, MAX_MINUTE),
       };
     }
+    case 'reroute': {
+      only(raw, ['counter', 'dispatch', 'to', 'seal']);
+      const counter = stringId('counter');
+      const to = stringId('to');
+      requireWire(counter !== to, 'value', 'a reroute needs a different receiving counter');
+      return {
+        ...head,
+        kind: raw.kind,
+        counter,
+        dispatch: stringId('dispatch'),
+        to,
+        seal: seal(),
+      };
+    }
     case 'receive':
       only(raw, ['counter', 'dispatch', 'seal']);
       return { ...head, kind: raw.kind, counter: counter(), dispatch: stringId('dispatch'), seal: seal() };
@@ -171,6 +193,12 @@ export function encodeEvent(input: unknown): Buffer {
       id(event.to, 'receiving counter');
       id(event.seal, 'seal');
       writer.u32(event.until, 'receiving deadline');
+      break;
+    case 'reroute':
+      id(event.counter, 'dispatch counter');
+      id(event.dispatch, 'dispatch event');
+      id(event.to, 'new receiving counter');
+      id(event.seal, 'seal');
       break;
     case 'receive':
       id(event.counter, 'counter');
@@ -231,6 +259,15 @@ export function decodeEvent(raw: Buffer, origin = 0): Event {
         to: id('receiving counter'),
         seal: id('seal'),
         until: reader.u32('receiving deadline'),
+      };
+      break;
+    case tags.reroute:
+      fields = {
+        kind: 'reroute',
+        counter: id('dispatch counter'),
+        dispatch: id('dispatch event'),
+        to: id('new receiving counter'),
+        seal: id('seal'),
       };
       break;
     case tags.receive:

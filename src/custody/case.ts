@@ -1,5 +1,5 @@
 import { fingerprint, stable } from '../wire/bytes.js';
-import type { Collect, Dispatch, Event, Found, Receive, RequestSlip, Counted, Sealed } from '../wire/event.js';
+import type { Collect, Dispatch, Event, Found, Receive, RequestSlip, Counted, Reroute, Sealed } from '../wire/event.js';
 import type { Entry, Intake, Origin } from './intake.js';
 
 export interface Policy {
@@ -15,6 +15,7 @@ export interface CaseState {
   place: string;
   seal: string | null;
   transfer: Dispatch | null;
+  reroutes: Reroute[];
   collected: Collect | null;
   lastCount: Counted | null;
   evidence: Entry[];
@@ -64,10 +65,27 @@ function acceptsFound(entry: Entry, event: Found): CaseState {
     place: event.counter,
     seal: null,
     transfer: null,
+    reroutes: [],
     collected: null,
     lastCount: null,
     evidence: [entry],
   };
+}
+
+export function effectiveDestination(state: CaseState): string | null {
+  if (!state.transfer) {
+    return null;
+  }
+  const last = state.reroutes.at(-1);
+  return last ? last.to : state.transfer.to;
+}
+
+export function effectiveAuthorizationId(state: CaseState): string | null {
+  if (!state.transfer) {
+    return null;
+  }
+  const last = state.reroutes.at(-1);
+  return last ? last.id : state.transfer.id;
 }
 
 function refuse(desk: Desk, entry: Entry, reason: string): void {
@@ -116,7 +134,29 @@ function dispatchState(event: Dispatch, state: CaseState, desk: Desk): string | 
     return 'dispatch window exceeds the policy';
   }
   state.transfer = event;
+  state.reroutes = [];
   state.lastCount = null;
+}
+
+function rerouteState(event: Reroute, state: CaseState): string | undefined {
+  const dispatch = state.transfer;
+  if (!dispatch || event.dispatch !== dispatch.id) {
+    return 'reroute has no matching in-transit dispatch';
+  }
+  if (event.counter !== dispatch.from) {
+    return 'reroute must be registered by the original dispatching counter';
+  }
+  if (event.seal !== dispatch.seal) {
+    return 'reroute seal does not match the recorded seal';
+  }
+  if (event.minute > dispatch.until) {
+    return 'dispatch window has expired';
+  }
+  const destination = effectiveDestination(state);
+  if (event.to === destination) {
+    return 'reroute does not change the current receiving counter';
+  }
+  state.reroutes.push(event);
 }
 
 function receiveState(event: Receive, state: CaseState): string | undefined {
@@ -127,11 +167,18 @@ function receiveState(event: Receive, state: CaseState): string | undefined {
   if (event.minute > dispatch.until) {
     return 'dispatch window has expired';
   }
-  if (event.counter !== dispatch.to || event.seal !== dispatch.seal) {
-    return 'receipt counter or seal differs from the dispatch';
+  if (event.seal !== dispatch.seal) {
+    return 'receipt seal differs from the dispatch';
+  }
+  const destination = effectiveDestination(state);
+  if (event.counter !== destination) {
+    return state.reroutes.length
+      ? 'receipt arrived under a superseded handover authorization'
+      : 'receipt counter differs from the dispatch';
   }
   state.place = event.counter;
   state.transfer = null;
+  state.reroutes = [];
 }
 
 function countState(event: Counted, state: CaseState): string | undefined {
@@ -224,6 +271,8 @@ function applyCaseEvent(entry: Entry, state: CaseState, desk: Desk): string | un
       return sealState(event, state, desk);
     case 'dispatch':
       return dispatchState(event, state, desk);
+    case 'reroute':
+      return rerouteState(event, state);
     case 'receive':
       return receiveState(event, state);
     case 'count':

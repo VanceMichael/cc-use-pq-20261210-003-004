@@ -1,6 +1,6 @@
 import { assemble, type Entry } from '../custody/intake.js';
 import { policyOf } from '../custody/docket.js';
-import { phase, replay, type Policy } from '../custody/case.js';
+import { effectiveDestination, phase, replay, type Policy } from '../custody/case.js';
 import { fingerprint, identifier, integer, requireWire, stable } from '../wire/bytes.js';
 import { MAX_MINUTE } from '../wire/event.js';
 
@@ -10,6 +10,8 @@ interface Movement {
   seal: string;
   from: string;
   to: string;
+  effectiveTo: string;
+  reroutes: { id: string; minute: number; to: string }[];
   departed: number;
   deadline: number;
   departedFrom: Entry['origin'];
@@ -59,6 +61,8 @@ export function movementLedger(
         seal: event.seal,
         from: event.from,
         to: event.to,
+        effectiveTo: event.to,
+        reroutes: [],
         departed: event.minute,
         deadline: event.until,
         departedFrom: entry.origin,
@@ -66,6 +70,20 @@ export function movementLedger(
         refusalIds: [],
         state: throughMinute > event.until ? 'overdue' : 'traveling',
       };
+      // Reroutes are applied to the case after the dispatch minute, so read them from the
+      // fully-replayed case rather than from the dispatch-time snapshot.
+      if (item.transfer?.id === event.id) {
+        movement.reroutes = item.reroutes.map(reroute => ({ id: reroute.id, minute: reroute.minute, to: reroute.to }));
+        movement.effectiveTo = effectiveDestination(item) ?? event.to;
+      } else {
+        const diverted = item.evidence
+          .filter(candidate => candidate.event.kind === 'reroute' && candidate.event.dispatch === event.id)
+          .map(candidate => candidate.event as { id: string; minute: number; to: string });
+        if (diverted.length) {
+          movement.reroutes = diverted.map(({ id, minute, to }) => ({ id, minute, to }));
+          movement.effectiveTo = diverted.at(-1)!.to;
+        }
+      }
       pending.push(movement);
       closed.set(event.id, movement);
     }
